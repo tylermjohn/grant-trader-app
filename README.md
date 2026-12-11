@@ -19,7 +19,7 @@ Grant Trader allows users to test their grantmaking judgment by making predictio
 - **Prediction System**: Make predictions about future grant amounts by organization and year
 - **User Profiles**: Track your prediction accuracy with charts and statistics
 - **Leaderboards**: See how your predictions compare to other users
-- **Automated Data Updates**: Regular scraping of OP/CG, SFF, and Manifund websites for new grants
+- **Automated Data Updates**: Daily imports of new grants from Coefficient Giving, SFF and Manifund
 - **Prediction Resolution**: Automatic resolution of predictions when new grant data becomes available
 
 ## Technology Stack
@@ -101,24 +101,26 @@ npm start
 
 ### For Administrators
 
-#### Running Scrapers Manually
+Admin tools (merging, splitting and re-linking organizations, and grant imports) are limited to the usernames listed in the backend's `ADMIN_USERNAMES` setting (comma-separated). Register an account first, then add its username there.
 
-To update grant data:
+#### Grant data imports
+
+The backend imports grant data every day at 07:00 UTC, and also shortly after it starts if the last import is more than a day old:
+
+- **Coefficient Giving**: downloads CG's grants CSV and mirrors it. CG's site sometimes refuses automated downloads; when that happens the import reports it, and an admin can download the CSV in a browser and upload it from the Admin page.
+- **SFF**: reads every S-Process round on survivalandflourishing.fund, including new rounds linked from its home page.
+- **Manifund**: reads all projects from Manifund's public API; each funded project is one grant whose amount is updated as it raises more.
+
+After importing, predictions resolve once their year is over, `RESOLVE_GRACE_DAYS` (default 90) have passed, and the funder's data reaches December of that year, so a stalled source never resolves predictions to $0.
+
+Admins can run an import and see the import history on the Admin page. `GET /api/status` shows grant counts per funder and the result of the last import. To run an import from the command line:
+
 ```bash
 cd backend
 npm run scrape
 ```
 
-This will:
-- Scrape Open Philanthropy and SFF websites for grant data
-- Add new organizations and grants to the database
-- Resolve any pending predictions for past years
-
-#### Automated Scraping
-
-The backend includes a scheduler that runs scrapers daily at 2:00 AM. This is automatically started when you run the server.
-
-To disable automatic scraping, remove or comment out the scheduler in `backend/src/server.js`.
+Set `DISABLE_SCHEDULER=1` to turn off scheduled imports (for local development).
 
 ## Database Schema
 
@@ -133,7 +135,13 @@ To disable automatic scraping, remove or comment out the scheduler in `backend/s
 
 ### Authentication
 - `POST /api/auth/register` - Create new account
-- `POST /api/auth/login` - Login
+- `POST /api/auth/login` - Login with username or email
+
+### Status and admin
+- `GET /api/status` - Grant counts per funder and the last import's result
+- `GET /api/admin/imports` - Import history (admin)
+- `POST /api/admin/import` - Start an import (admin)
+- `POST /api/admin/import/cg-csv` - Import an uploaded Coefficient Giving CSV (admin)
 
 ### Organizations
 - `GET /api/organizations` - List all organizations (with filters)
@@ -156,31 +164,19 @@ To disable automatic scraping, remove or comment out the scheduler in `backend/s
 
 1. **Making Predictions**: Users predict the total amount an organization will receive from a specific funder in a given year
 2. **Prediction Period**: Can predict for current year + 1 through current year + 5
-3. **Resolution**: When the predicted year passes and new grant data is available, predictions are automatically resolved
+3. **Resolution**: After the predicted year ends, a grace period passes and the funder's data for that year is in, predictions are automatically resolved
 4. **Scoring**: Error is calculated as the absolute difference between predicted and actual amounts
 5. **Metrics**: User profiles show average error, percentage error, and accuracy trends over time
 
 ## Web Scraping
 
-The application includes scrapers for:
+Importers live in `backend/scrapers/`:
+- `openphil-scraper.js` - Coefficient Giving (formerly Open Philanthropy) grants CSV
+- `sff-scraper.js` - SFF S-Process recommendation pages (HTML tables up to 2023, CSS grids from 2024)
+- `manifund-scraper.js` - Manifund public API
+- `run-scrapers.js` - Runs them all, records the run, and resolves predictions
 
-- **Open Philanthropy**: Scrapes grant pages for organization names, amounts, and dates
-- **SFF**: Scrapes recommendation pages for grant information
-
-### Important Notes
-
-- Scrapers use CSS selectors that may need updating if source websites change
-- Rate limiting and respectful scraping practices are built in
-- Manual verification of scraped data is recommended
-
-### Customizing Scrapers
-
-Scrapers are located in `backend/scrapers/`:
-- `openphil-scraper.js` - Open Philanthropy scraper
-- `sff-scraper.js` - SFF scraper
-- `run-scrapers.js` - Orchestrates all scrapers
-
-Update CSS selectors and parsing logic as needed when source sites change.
+Each importer can be re-run safely: it updates what is already stored instead of adding duplicates. If a source website changes its layout, the import for that source fails and is reported on the Admin page and at `/api/status`; the other sources still import.
 
 ## Development
 
@@ -219,31 +215,10 @@ To add support for additional funders:
 
 ## Production Deployment
 
-### Backend
-
-1. Set `NODE_ENV=production` in `.env`
-2. Use a production-grade database (PostgreSQL recommended)
-3. Set up proper HTTPS and CORS settings
-4. Use PM2 or similar for process management
-5. Set up proper logging and monitoring
-
-### Frontend
-
-1. Build the production bundle:
-```bash
-cd frontend
-npm run build
-```
-
-2. Serve the build folder with a web server (nginx, Apache, etc.)
-3. Configure API proxy or update API URLs
-
-### Database
-
-For production, consider migrating from SQLite to PostgreSQL:
-- Update database.js to use pg module
-- Adjust SQL syntax as needed
-- Set up database backups
+- **Frontend**: Vercel (`frontend/`), deployed with `vercel --prod`. `frontend/vercel.json` forwards `/api/*` to the backend.
+- **Backend**: Render, configured by `render.yaml`. It needs a paid instance with a persistent disk: the SQLite database lives at `DATABASE_PATH` on the disk (`/var/data/database.sqlite`). On a free instance, or without the disk, every restart wipes all accounts and predictions.
+- On first boot with an empty disk, the database is copied from `backend/seed.sqlite` (grant data only, no accounts).
+- Backend settings: `JWT_SECRET`, `DATABASE_PATH`, `ADMIN_USERNAMES`, and optionally `RESOLVE_GRACE_DAYS`, `IMPORT_SCHEDULE`, `CG_CSV_URL` (see `backend/.env.example`).
 
 ## Security Considerations
 

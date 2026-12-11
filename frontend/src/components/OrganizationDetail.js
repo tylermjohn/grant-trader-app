@@ -2,6 +2,22 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import './OrganizationDetail.css';
 
+const FUNDER_NAMES = {
+  OP: 'Open Philanthropy',
+  CG: 'Coefficient Giving',
+  SFF: 'Survival and Flourishing Fund',
+  Manifund: 'Manifund',
+};
+const PREDICTABLE_FUNDERS = ['CG', 'SFF', 'Manifund'];
+
+// Funders a prediction for this organization can name: the ones that have
+// funded it, or any of them for a user-submitted organization.
+function predictableFunders(organization) {
+  const listed = (organization.funders_list || [organization.funder])
+    .filter((f) => PREDICTABLE_FUNDERS.includes(f));
+  return listed.length > 0 ? listed : PREDICTABLE_FUNDERS;
+}
+
 function OrganizationDetail({ user, token }) {
   const { id } = useParams();
   const [organization, setOrganization] = useState(null);
@@ -11,6 +27,7 @@ function OrganizationDetail({ user, token }) {
   const [showPredictionForm, setShowPredictionForm] = useState(false);
   const [predictionYear, setPredictionYear] = useState(new Date().getFullYear() + 1);
   const [predictedAmount, setPredictedAmount] = useState('');
+  const [predictionFunder, setPredictionFunder] = useState('');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
@@ -25,15 +42,15 @@ function OrganizationDetail({ user, token }) {
       const orgData = await orgRes.json();
       const grantsData = await grantsRes.json();
 
-      setOrganization(orgData);
-      setGrants(grantsData);
+      setOrganization(orgRes.ok ? orgData : null);
+      setGrants(Array.isArray(grantsData) ? grantsData : []);
 
       if (token) {
         const predsRes = await fetch(`/api/organizations/${id}/predictions`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         const predsData = await predsRes.json();
-        setPredictions(predsData);
+        setPredictions(Array.isArray(predsData) ? predsData : []);
       }
     } catch (err) {
       console.error('Error fetching data:', err);
@@ -65,7 +82,7 @@ function OrganizationDetail({ user, token }) {
         },
         body: JSON.stringify({
           organizationId: id,
-          funder: organization.funder,
+          funder: predictionFunder || predictableFunders(organization)[0],
           predictionYear: parseInt(predictionYear),
           predictedAmount: parseFloat(predictedAmount),
         }),
@@ -97,7 +114,7 @@ function OrganizationDetail({ user, token }) {
   };
 
   const formatDate = (dateString) => {
-    return new Date(dateString).toLocaleDateString();
+    return new Date(dateString).toLocaleDateString(undefined, { timeZone: 'UTC' });
   };
 
   if (loading) {
@@ -113,11 +130,8 @@ function OrganizationDetail({ user, token }) {
       <div className="org-header">
         <div>
           <h1 className="page-title">{organization.name}</h1>
-          <span className={`funder-badge funder-${organization.funder.toLowerCase()}`}>
-            {organization.funder === 'OP' ? 'Open Philanthropy' :
-             organization.funder === 'CG' ? 'Coefficient Giving' :
-             organization.funder === 'SFF' ? 'Survival and Flourishing Fund' :
-             organization.funder}
+          <span className={`funder-badge funder-${(organization.funder || 'user').toLowerCase()}`}>
+            {FUNDER_NAMES[organization.funder] || 'User Submitted'}
           </span>
         </div>
         {user && (
@@ -155,6 +169,18 @@ function OrganizationDetail({ user, token }) {
           <h2 className="card-title">Make a Prediction</h2>
           <form onSubmit={handlePredictionSubmit}>
             <div className="form-group">
+              <label>Funder</label>
+              <select
+                value={predictionFunder || predictableFunders(organization)[0]}
+                onChange={(e) => setPredictionFunder(e.target.value)}
+                required
+              >
+                {predictableFunders(organization).map((f) => (
+                  <option key={f} value={f}>{FUNDER_NAMES[f]}</option>
+                ))}
+              </select>
+            </div>
+            <div className="form-group">
               <label>Prediction Year</label>
               <select
                 value={predictionYear}
@@ -168,7 +194,7 @@ function OrganizationDetail({ user, token }) {
               </select>
             </div>
             <div className="form-group">
-              <label>Predicted Amount (USD)</label>
+              <label>Total this funder will grant them that year (USD)</label>
               <input
                 type="number"
                 min="0"
@@ -222,6 +248,7 @@ function OrganizationDetail({ user, token }) {
               <thead>
                 <tr>
                   <th>User</th>
+                  <th>Funder</th>
                   <th>Year</th>
                   <th>Predicted</th>
                   <th>Actual</th>
@@ -235,6 +262,7 @@ function OrganizationDetail({ user, token }) {
                     <td>
                       <Link to={`/profile/${pred.user_id}`}>{pred.username}</Link>
                     </td>
+                    <td>{FUNDER_NAMES[pred.funder] || pred.funder}</td>
                     <td>{pred.prediction_year}</td>
                     <td className="amount">{formatCurrency(pred.predicted_amount)}</td>
                     <td className="amount">

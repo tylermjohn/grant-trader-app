@@ -45,7 +45,7 @@ function Market({ user, token }) {
 
   const formatDate = (dateString) => {
     if (!dateString) return 'Never';
-    return new Date(dateString).toLocaleDateString();
+    return new Date(dateString).toLocaleDateString(undefined, { timeZone: 'UTC' });
   };
 
   return (

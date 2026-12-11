@@ -12,14 +12,18 @@ router.get('/me', authMiddleware, (req, res) => {
       if (err) {
         return res.status(500).json({ error: 'Failed to fetch user' });
       }
-      res.json(user);
+      if (!user) {
+        return res.status(404).json({ error: 'User not found' });
+      }
+      res.json({ ...user, is_admin: req.isAdmin });
     }
   );
 });
 
+// Public profile: no email address.
 router.get('/:id', (req, res) => {
   db.get(
-    'SELECT id, username, email, created_at FROM users WHERE id = ?',
+    'SELECT id, username, created_at FROM users WHERE id = ?',
     [req.params.id],
     (err, user) => {
       if (err) {

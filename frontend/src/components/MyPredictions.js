@@ -139,7 +139,7 @@ function MyPredictions({ token }) {
                       </td>
                       <td>
                         <span className={`funder-badge funder-${pred.funder.toLowerCase()}`}>
-                          {pred.funder === 'OP' ? 'Open Phil' : pred.funder === 'CG' ? 'Coefficient' : 'SFF'}
+                          {{ OP: 'Open Phil', CG: 'Coefficient', SFF: 'SFF', Manifund: 'Manifund' }[pred.funder] || pred.funder}
                         </span>
                       </td>
                       <td className="amount">{formatCurrency(pred.predicted_amount)}</td>

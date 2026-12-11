@@ -16,25 +16,35 @@ import Admin from './components/Admin';
 function App() {
   const [user, setUser] = useState(null);
   const [token, setToken] = useState(localStorage.getItem('token'));
+  // While a saved session is being checked, hold off on redirects so a
+  // reload of a signed-in page doesn't bounce to /login.
+  const [checkingSession, setCheckingSession] = useState(!!token);
 
   useEffect(() => {
-    if (token) {
-      fetch('/api/users/me', {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-        },
-      })
-        .then((res) => {
-          if (res.ok) return res.json();
-          throw new Error('Invalid token');
-        })
-        .then((data) => setUser(data))
-        .catch(() => {
-          localStorage.removeItem('token');
-          setToken(null);
-        });
+    if (!token) {
+      setCheckingSession(false);
+      return;
     }
-  }, [token]);
+    if (user) {
+      setCheckingSession(false);
+      return;
+    }
+    fetch('/api/users/me', {
+      headers: {
+        'Authorization': `Bearer ${token}`,
+      },
+    })
+      .then((res) => {
+        if (res.ok) return res.json();
+        throw new Error('Invalid token');
+      })
+      .then((data) => setUser(data))
+      .catch(() => {
+        localStorage.removeItem('token');
+        setToken(null);
+      })
+      .finally(() => setCheckingSession(false));
+  }, [token, user]);
 
   const handleLogin = (token, userData) => {
     localStorage.setItem('token', token);
@@ -53,6 +63,9 @@ function App() {
       <div className="App">
         <Header user={user} onLogout={handleLogout} />
         <main className="main-content">
+          {checkingSession ? (
+            <div className="loading">Loading...</div>
+          ) : (
           <Routes>
             <Route
               path="/login"
@@ -85,9 +98,10 @@ function App() {
             />
             <Route
               path="/admin"
-              element={<Admin token={token} />}
+              element={<Admin token={token} user={user} />}
             />
           </Routes>
+          )}
         </main>
       </div>
     </Router>

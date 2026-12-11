@@ -1,181 +1,116 @@
-const axios = require('axios');
-const db = require('../src/database');
+// Manifund importer, using Manifund's public API.
+//
+// Each funded project (stage "active" or "complete") is stored as one grant,
+// keyed by its project URL, whose amount is the USD the project has received.
+// When a project raises more, its grant is updated rather than duplicated.
+// Proposals with only pending offers are not grants yet and are left out.
+const { http, sleep, inTransaction, findOrCreateOrg } = require('./lib');
 
 const API_URL = 'https://manifund.org/api/v0/projects';
+const FUNDER = 'Manifund';
+const FUNDED_STAGES = new Set(['active', 'complete']);
+const MAX_PAGES = 500;
 
-async function scrapeManifundGrants() {
-  console.log('Starting Manifund scraper...');
+function cleanDescription(text) {
+  let d = (text || '')
+    .replace(/^#+\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\n\n+/g, '\n');
+  d = d.split('\n')[0].trim();
+  return d.length > 300 ? `${d.slice(0, 300)}...` : d;
+}
 
-  try {
-    let allProjects = [];
-    let before = null;
-    let hasMore = true;
-
-    // Fetch all projects with pagination
-    while (hasMore) {
-      const url = before ? `${API_URL}?before=${before}` : API_URL;
-      const response = await axios.get(url, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; GrantTrader/1.0)',
-        },
-      });
-
-      const projects = response.data;
-
-      if (!projects || projects.length === 0) {
-        hasMore = false;
-        break;
-      }
-
-      allProjects = allProjects.concat(projects);
-
-      // If we got less than 100, we've reached the end
-      if (projects.length < 100) {
-        hasMore = false;
-      } else {
-        // Get the oldest timestamp for next page
-        const oldestProject = projects[projects.length - 1];
-        before = oldestProject.created_at;
-      }
-
-      console.log(`Fetched ${allProjects.length} projects so far...`);
+async function fetchAllProjects() {
+  const projects = [];
+  let before = null;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const url = before ? `${API_URL}?before=${encodeURIComponent(before)}` : API_URL;
+    const res = await http.get(url);
+    if (res.status !== 200 || !Array.isArray(res.data)) {
+      throw new Error(`Manifund API returned HTTP ${res.status}`);
     }
-
-    console.log(`Found ${allProjects.length} total projects from Manifund`);
-
-    const grants = [];
-
-    // Process projects and extract funding information
-    for (const project of allProjects) {
-      const orgName = project.title;
-      const createdDate = new Date(project.created_at);
-
-      // Extract actual funding from transactions
-      let totalFunded = 0;
-      if (project.txns && Array.isArray(project.txns)) {
-        totalFunded = project.txns
-          .reduce((sum, txn) => sum + (txn.amount || 0), 0);
-      }
-
-      // Also check bids
-      if (project.bids && Array.isArray(project.bids)) {
-        const bidTotal = project.bids
-          .reduce((sum, bid) => sum + (bid.amount || 0), 0);
-        totalFunded += bidTotal;
-      }
-
-      // Clean description - remove markdown/HTML formatting and truncate
-      let description = project.blurb || project.description || '';
-      // Remove markdown headers (###, ##, etc)
-      description = description.replace(/^#+\s+/gm, '');
-      // Remove bold/italic markers
-      description = description.replace(/\*\*([^*]+)\*\*/g, '$1');
-      description = description.replace(/\*([^*]+)\*/g, '$1');
-      // Remove links but keep text
-      description = description.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
-      // Collapse multiple newlines
-      description = description.replace(/\n\n+/g, '\n');
-      // Truncate to first paragraph or 300 characters
-      const firstParagraph = description.split('\n')[0];
-      description = firstParagraph.length > 300
-        ? firstParagraph.substring(0, 300) + '...'
-        : firstParagraph;
-
-      // Only save if there's actual funding
-      if (orgName && totalFunded > 0) {
-        grants.push({
-          name: orgName,
-          amount: totalFunded,
-          date: createdDate,
-          year: createdDate.getFullYear(),
-          description: description.trim(),
-          url: project.slug ? `https://manifund.org/projects/${project.slug}` : null,
-          funder: 'Manifund',
-        });
-      }
-    }
-
-    console.log(`Found ${grants.length} funded projects from Manifund`);
-
-    for (const grant of grants) {
-      await saveGrant(grant);
-    }
-
-    console.log('Manifund scraping completed');
-  } catch (error) {
-    console.error('Error scraping Manifund:', error.message);
+    projects.push(...res.data);
+    if (res.data.length < 100) return { projects, complete: true };
+    before = res.data[res.data.length - 1].created_at;
+    await sleep(300);
   }
+  return { projects, complete: false };
 }
 
-async function saveGrant(grant) {
-  return new Promise((resolve, reject) => {
-    // Check if organization exists
-    db.get(
-      'SELECT id FROM organizations WHERE name = ? AND funder = ?',
-      [grant.name, grant.funder],
-      (err, org) => {
-        if (err) {
-          return reject(err);
+async function scrapeManifundGrants(conn) {
+  const { projects, complete } = await fetchAllProjects();
+  console.log(`[Manifund] ${projects.length} projects fetched`);
+  const stats = { projects: projects.length, funded: 0, inserted: 0, updated: 0, removed: 0, newOrganizations: 0 };
+  const fundedUrls = new Set();
+
+  await inTransaction(conn, async () => {
+    for (const p of projects) {
+      if (!p.slug || !p.title || p.type === 'dummy' || !FUNDED_STAGES.has(p.stage)) continue;
+      const amount = (p.txns || [])
+        .filter((t) => !t.token || t.token === 'USD')
+        .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+      if (!(amount > 0)) continue;
+
+      stats.funded++;
+      const url = `https://manifund.org/projects/${p.slug}`;
+      fundedUrls.add(url);
+      const date = new Date(p.created_at).toISOString().slice(0, 10);
+      const year = Number(date.slice(0, 4));
+      const description = cleanDescription(p.blurb || p.description);
+
+      const existing = await conn.get(
+        'SELECT id, amount, grant_date FROM grants WHERE funder = ? AND source_url = ?',
+        [FUNDER, url]
+      );
+      if (existing) {
+        if (Math.abs(existing.amount - amount) > 0.005 || existing.grant_date !== date) {
+          await conn.run(
+            'UPDATE grants SET amount = ?, grant_date = ?, grant_year = ? WHERE id = ?',
+            [amount, date, year, existing.id]
+          );
+          stats.updated++;
         }
+        continue;
+      }
 
-        const saveGrantRecord = (orgId) => {
-          // Check if grant already exists
-          db.get(
-            `SELECT id FROM grants
-             WHERE organization_id = ? AND funder = ? AND grant_year = ? AND amount = ?`,
-            [orgId, grant.funder, grant.year, grant.amount],
-            (err, existingGrant) => {
-              if (err) return reject(err);
+      const org = await findOrCreateOrg(conn, {
+        name: p.title.trim(),
+        funder: FUNDER,
+        description,
+        website: url,
+      });
+      if (org.created) stats.newOrganizations++;
+      await conn.run(
+        `INSERT INTO grants (organization_id, funder, amount, grant_date, grant_year, description, source_url)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [org.id, FUNDER, amount, date, year, description, url]
+      );
+      stats.inserted++;
+    }
 
-              if (existingGrant) {
-                return resolve(); // Grant already exists
-              }
-
-              // Insert grant
-              db.run(
-                `INSERT INTO grants (organization_id, funder, amount, grant_date, grant_year, description, source_url)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-                [orgId, grant.funder, grant.amount, grant.date.toISOString().split('T')[0], grant.year, grant.description, grant.url],
-                (err) => {
-                  if (err) return reject(err);
-                  resolve();
-                }
-              );
-            }
-          );
-        };
-
-        if (org) {
-          saveGrantRecord(org.id);
-        } else {
-          // Create organization
-          db.run(
-            `INSERT INTO organizations (name, description, website, funder)
-             VALUES (?, ?, ?, ?)`,
-            [grant.name, grant.description, grant.url, grant.funder],
-            function(err) {
-              if (err) return reject(err);
-              saveGrantRecord(this.lastID);
-            }
-          );
+    // Projects that are no longer funded (for example proposals the old
+    // importer counted from pending offers) lose their grant. Only done after
+    // reading the whole project list, so a partial fetch never deletes data.
+    // A suspiciously large removal (say, from an API answering with an
+    // empty list) is skipped and reported instead.
+    if (complete) {
+      const stored = await conn.all('SELECT id, source_url FROM grants WHERE funder = ?', [FUNDER]);
+      const stale = stored.filter((g) => g.source_url && !fundedUrls.has(g.source_url));
+      if (stale.length > Math.max(25, stored.length * 0.25)) {
+        stats.removalSkipped = `${stale.length} of ${stored.length} grants looked stale; not removed`;
+      } else {
+        for (const g of stale) {
+          await conn.run('DELETE FROM grants WHERE id = ?', [g.id]);
+          stats.removed++;
         }
       }
-    );
+    }
   });
-}
 
-if (require.main === module) {
-  scrapeManifundGrants()
-    .then(() => {
-      console.log('Manifund scraper completed successfully');
-      db.close();
-      process.exit(0);
-    })
-    .catch((err) => {
-      console.error('Manifund scraper failed:', err);
-      db.close();
-      process.exit(1);
-    });
+  console.log(`[Manifund] ${JSON.stringify(stats)}`);
+  return stats;
 }
 
 module.exports = scrapeManifundGrants;

@@ -53,6 +53,8 @@ function Register({ onRegister }) {
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
+              pattern="[A-Za-z0-9_.\-]{3,30}"
+              title="3-30 characters: letters, numbers, dots, dashes or underscores"
               required
             />
           </div>
@@ -71,6 +73,8 @@ function Register({ onRegister }) {
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
+              minLength={8}
+              placeholder="At least 8 characters"
               required
             />
           </div>

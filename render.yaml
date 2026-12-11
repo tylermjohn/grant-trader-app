@@ -2,13 +2,26 @@ services:
   - type: web
     name: grant-trader-api
     runtime: node
-    plan: free
+    # A paid instance stays awake (no cold starts, so the daily import runs)
+    # and can mount a persistent disk. Free instances lose the database every
+    # time they sleep or redeploy.
+    plan: starter
     rootDir: backend
     buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /api/health
+    disk:
+      name: grant-trader-data
+      mountPath: /var/data
+      sizeGB: 1
     envVars:
       - key: JWT_SECRET
         generateValue: true
       - key: NODE_ENV
         value: production
+      - key: DATABASE_PATH
+        value: /var/data/database.sqlite
+      # Comma-separated usernames allowed to use the Admin page. Set it in the
+      # Render dashboard after registering your own account.
+      - key: ADMIN_USERNAMES
+        sync: false

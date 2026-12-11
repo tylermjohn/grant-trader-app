@@ -4,6 +4,15 @@ const authMiddleware = require('../middleware/auth');
 
 const router = express.Router();
 
+const PREDICTABLE_FUNDERS = ['CG', 'SFF', 'Manifund'];
+const MAX_AMOUNT = 1e11;
+
+function validAmount(value) {
+  if (value === '' || value === null || value === undefined) return null;
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount >= 0 && amount <= MAX_AMOUNT ? amount : null;
+}
+
 router.post('/', authMiddleware, (req, res) => {
   const { organizationId, funder, predictionYear, predictedAmount } = req.body;
   const userId = req.userId;
@@ -11,20 +20,39 @@ router.post('/', authMiddleware, (req, res) => {
   if (!organizationId || !funder || !predictionYear || predictedAmount === undefined) {
     return res.status(400).json({ error: 'All fields are required' });
   }
+  if (!PREDICTABLE_FUNDERS.includes(funder)) {
+    return res.status(400).json({ error: 'Choose Coefficient Giving, SFF or Manifund as the funder' });
+  }
+  const year = Number(predictionYear);
+  const currentYear = new Date().getUTCFullYear();
+  if (!Number.isInteger(year) || year <= currentYear || year > currentYear + 5) {
+    return res.status(400).json({
+      error: `Predictions can be made for ${currentYear + 1} through ${currentYear + 5}`,
+    });
+  }
+  const amount = validAmount(predictedAmount);
+  if (amount === null) {
+    return res.status(400).json({ error: 'Predicted amount must be a number of dollars, $0 or more' });
+  }
 
-  const query = `
-    INSERT INTO predictions (user_id, organization_id, funder, prediction_year, predicted_amount)
-    VALUES (?, ?, ?, ?, ?)
-  `;
+  db.get('SELECT id FROM organizations WHERE id = ?', [organizationId], (orgErr, org) => {
+    if (orgErr) {
+      return res.status(500).json({ error: 'Failed to create prediction' });
+    }
+    if (!org) {
+      return res.status(404).json({ error: 'Organization not found' });
+    }
 
-  db.run(
-    query,
-    [userId, organizationId, funder, predictionYear, predictedAmount],
-    function (err) {
+    const query = `
+      INSERT INTO predictions (user_id, organization_id, funder, prediction_year, predicted_amount)
+      VALUES (?, ?, ?, ?, ?)
+    `;
+
+    db.run(query, [userId, org.id, funder, year, amount], function onInsert(err) {
       if (err) {
         if (err.message.includes('UNIQUE')) {
           return res.status(400).json({
-            error: 'You already have a prediction for this organization and year'
+            error: 'You already have a prediction for this organization, funder and year',
           });
         }
         return res.status(500).json({ error: 'Failed to create prediction' });
@@ -33,13 +61,13 @@ router.post('/', authMiddleware, (req, res) => {
       res.status(201).json({
         id: this.lastID,
         userId,
-        organizationId,
+        organizationId: org.id,
         funder,
-        predictionYear,
-        predictedAmount,
+        predictionYear: year,
+        predictedAmount: amount,
       });
-    }
-  );
+    });
+  });
 });
 
 router.get('/user/:userId', (req, res) => {
@@ -66,7 +94,7 @@ router.get('/my-predictions', authMiddleware, (req, res) => {
     SELECT
       p.*,
       o.name as organization_name,
-      o.funder
+      o.funder as organization_funder
     FROM predictions p
     JOIN organizations o ON p.organization_id = o.id
     WHERE p.user_id = ?
@@ -82,11 +110,11 @@ router.get('/my-predictions', authMiddleware, (req, res) => {
 });
 
 router.put('/:id', authMiddleware, (req, res) => {
-  const { predictedAmount } = req.body;
+  const predictedAmount = validAmount(req.body.predictedAmount);
   const userId = req.userId;
 
-  if (predictedAmount === undefined) {
-    return res.status(400).json({ error: 'Predicted amount is required' });
+  if (predictedAmount === null) {
+    return res.status(400).json({ error: 'Predicted amount must be a number of dollars, $0 or more' });
   }
 
   db.get('SELECT * FROM predictions WHERE id = ?', [req.params.id], (err, prediction) => {

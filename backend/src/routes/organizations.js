@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../database');
 const authMiddleware = require('../middleware/auth');
+const { requireAdmin } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -103,7 +104,9 @@ router.get('/:id', (req, res) => {
       o.*,
       COUNT(DISTINCT g.id) as grant_count,
       SUM(g.amount) as total_funding,
-      MAX(g.grant_date) as last_grant_date
+      MAX(g.grant_date) as last_grant_date,
+      (SELECT GROUP_CONCAT(of.funder) FROM organization_funders of
+        WHERE of.organization_id = o.id) as funders
     FROM organizations o
     LEFT JOIN grants g ON o.id = g.organization_id
     WHERE o.id = ?
@@ -119,6 +122,7 @@ router.get('/:id', (req, res) => {
       return res.status(404).json({ error: 'Organization not found' });
     }
 
+    row.funders_list = row.funders ? row.funders.split(',') : [];
     res.json(row);
   });
 });
@@ -159,10 +163,22 @@ router.get('/:id/predictions', authMiddleware, (req, res) => {
 
 // Create user-submitted organization
 router.post('/', authMiddleware, (req, res) => {
-  const { name, description, website, funder } = req.body;
+  const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+  const description = typeof req.body.description === 'string' ? req.body.description.trim().slice(0, 2000) : null;
+  const website = typeof req.body.website === 'string' ? req.body.website.trim().slice(0, 500) : null;
+  const { funder } = req.body;
 
   if (!name || !funder) {
     return res.status(400).json({ error: 'Name and funder are required' });
+  }
+  if (name.length > 200) {
+    return res.status(400).json({ error: 'Organization name is too long' });
+  }
+  if (!['CG', 'SFF', 'Manifund', 'User'].includes(funder)) {
+    return res.status(400).json({ error: 'Unknown funder' });
+  }
+  if (website && !/^https?:\/\//i.test(website)) {
+    return res.status(400).json({ error: 'Website must start with http:// or https://' });
   }
 
   // Check if organization already exists
@@ -188,10 +204,16 @@ router.post('/', authMiddleware, (req, res) => {
             return res.status(500).json({ error: 'Failed to create organization' });
           }
 
+          const newId = this.lastID;
+          db.run(
+            'INSERT OR IGNORE INTO organization_funders (organization_id, funder) VALUES (?, ?)',
+            [newId, funder]
+          );
+
           // Return the newly created organization
           db.get(
             'SELECT * FROM organizations WHERE id = ?',
-            [this.lastID],
+            [newId],
             (err, org) => {
               if (err) {
                 return res.status(500).json({ error: 'Failed to fetch created organization' });
@@ -253,7 +275,7 @@ router.get('/check-duplicates/:name', (req, res) => {
 });
 
 // Add funder to organization
-router.post('/:id/funders', authMiddleware, (req, res) => {
+router.post('/:id/funders', authMiddleware, requireAdmin, (req, res) => {
   const { funder } = req.body;
   const orgId = req.params.id;
 
@@ -289,7 +311,7 @@ router.post('/:id/funders', authMiddleware, (req, res) => {
 });
 
 // Remove funder from organization
-router.delete('/:id/funders/:funder', authMiddleware, (req, res) => {
+router.delete('/:id/funders/:funder', authMiddleware, requireAdmin, (req, res) => {
   const orgId = req.params.id;
   const funder = req.params.funder;
 
@@ -306,7 +328,7 @@ router.delete('/:id/funders/:funder', authMiddleware, (req, res) => {
 });
 
 // Merge organizations
-router.post('/merge', authMiddleware, (req, res) => {
+router.post('/merge', authMiddleware, requireAdmin, (req, res) => {
   const { sourceIds, targetId } = req.body;
 
   if (!sourceIds || !Array.isArray(sourceIds) || sourceIds.length === 0 || !targetId) {
@@ -423,7 +445,7 @@ router.post('/merge', authMiddleware, (req, res) => {
 });
 
 // Split organization by funder
-router.post('/:id/split', authMiddleware, (req, res) => {
+router.post('/:id/split', authMiddleware, requireAdmin, (req, res) => {
   const orgId = req.params.id;
   const { splitBy } = req.body; // 'funder' - split into separate orgs per funder
 

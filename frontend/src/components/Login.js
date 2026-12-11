@@ -36,7 +36,7 @@ function Login({ onLogin }) {
         {error && <div className="error-message">{error}</div>}
         <form onSubmit={handleSubmit}>
           <div className="form-group">
-            <label>Username</label>
+            <label>Username or email</label>
             <input
               type="text"
               value={username}

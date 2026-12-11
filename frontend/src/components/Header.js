@@ -12,7 +12,7 @@ function Header({ user, onLogout }) {
         <nav className="nav">
           <Link to="/" className="nav-link">Market</Link>
           {user && <Link to="/user-submitted" className="nav-link">User Submitted</Link>}
-          {user && <Link to="/admin" className="nav-link">Admin</Link>}
+          {user && user.is_admin && <Link to="/admin" className="nav-link">Admin</Link>}
           {user ? (
             <>
               <Link to="/my-predictions" className="nav-link">My Predictions</Link>

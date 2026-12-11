@@ -1,7 +1,145 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import './Market.css';
 
-function Admin({ token }) {
+const describeSource = (name, s) => {
+  if (!s) return null;
+  if (!s.ok) return `${name}: failed (${s.error})`;
+  if (name === 'CG') return `CG: ${s.grants} grants`;
+  if (name === 'SFF') return `SFF: ${s.roundsImported} rounds, ${s.grants} grants`;
+  if (name === 'Manifund') return `Manifund: ${s.funded} funded projects (${s.inserted} new, ${s.updated} updated, ${s.removed} removed)`;
+  return name;
+};
+
+function ImportPanel({ token }) {
+  const [history, setHistory] = useState(null);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch('/api/admin/imports', { headers: { Authorization: `Bearer ${token}` } });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not load import history');
+      setHistory(data);
+    } catch (err) {
+      setError(err.message);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  // Refresh while an import runs.
+  useEffect(() => {
+    if (!history || !history.running) return undefined;
+    const timer = setTimeout(load, 5000);
+    return () => clearTimeout(timer);
+  }, [history, load]);
+
+  const runImport = async () => {
+    setError('');
+    setMessage('');
+    setBusy(true);
+    try {
+      const res = await fetch('/api/admin/import', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not start the import');
+      setMessage('Import started. This takes a few minutes.');
+      setTimeout(load, 1000);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const uploadCsv = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    setError('');
+    setMessage('');
+    setBusy(true);
+    try {
+      const res = await fetch('/api/admin/import/cg-csv', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'text/csv' },
+        body: await file.text(),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Import failed');
+      setMessage(`Imported ${data.summary.sources.CG.grants} Coefficient Giving grants.`);
+      load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const running = history && history.running;
+
+  return (
+    <div className="card" style={{ marginBottom: '30px' }}>
+      <h2 className="card-title">Grant Data Imports</h2>
+      <p style={{ color: '#888', marginBottom: '15px' }}>
+        Grants from Coefficient Giving, SFF and Manifund are imported automatically every day.
+        Predictions resolve once their year is over and the funder's data for it is in.
+      </p>
+      {message && <div className="success-message">{message}</div>}
+      {error && <div className="error-message">{error}</div>}
+      <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginBottom: '20px' }}>
+        <button className="btn btn-primary" onClick={runImport} disabled={busy || running}>
+          {running ? 'Import running...' : 'Run import now'}
+        </button>
+        <label className="btn btn-secondary" style={{ cursor: busy || running ? 'not-allowed' : 'pointer' }}>
+          Upload Coefficient Giving CSV
+          <input type="file" accept=".csv,text/csv" onChange={uploadCsv} disabled={busy || running} style={{ display: 'none' }} />
+        </label>
+      </div>
+      <small style={{ color: '#888', display: 'block', marginBottom: '15px' }}>
+        If the Coefficient Giving download fails, download their grants CSV in your browser and upload it here.
+      </small>
+      {history && history.runs.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th>Started (UTC)</th>
+              <th>Trigger</th>
+              <th>Status</th>
+              <th>Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            {history.runs.map((run) => (
+              <tr key={run.id}>
+                <td>{run.started_at}</td>
+                <td>{run.trigger}</td>
+                <td>{run.status}</td>
+                <td style={{ fontSize: '0.85rem' }}>
+                  {run.summary && run.summary.error && <div>{run.summary.error}</div>}
+                  {run.summary && Object.entries(run.summary.sources || {}).map(([name, src]) => (
+                    <div key={name}>{describeSource(name, src)}</div>
+                  ))}
+                  {run.summary && run.summary.predictions && run.summary.predictions.resolved > 0 && (
+                    <div>Resolved {run.summary.predictions.resolved} predictions</div>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+function Admin({ token, user }) {
   const [mergeSourceIds, setMergeSourceIds] = useState('');
   const [mergeTargetId, setMergeTargetId] = useState('');
   const [splitOrgId, setSplitOrgId] = useState('');
@@ -9,11 +147,11 @@ function Admin({ token }) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  if (!token) {
+  if (!token || !user || !user.is_admin) {
     return (
       <div className="container" style={{ maxWidth: '800px', margin: '40px auto' }}>
         <h1>Admin Tools</h1>
-        <p>Please login to access admin tools.</p>
+        <p>{token ? 'Admin tools are only available to site administrators.' : 'Please login to access admin tools.'}</p>
       </div>
     );
   }
@@ -101,6 +239,8 @@ function Admin({ token }) {
   return (
     <div className="container" style={{ maxWidth: '800px', margin: '40px auto' }}>
       <h1 className="page-title">Admin Tools</h1>
+
+      <ImportPanel token={token} />
 
       {message && (
         <div style={{
@@ -202,7 +342,7 @@ function Admin({ token }) {
       <div style={{ marginTop: '30px', padding: '15px', backgroundColor: '#1e1e1e', borderRadius: '4px', border: '1px solid #333' }}>
         <h3 style={{ marginTop: 0, color: '#e0e0e0' }}>How to Find Organization IDs</h3>
         <ol style={{ color: '#888', fontSize: '0.9rem', lineHeight: '1.6' }}>
-          <li>Go to the <a href="/market" style={{ color: '#3498db' }}>Market</a> page</li>
+          <li>Go to the <a href="/" style={{ color: '#3498db' }}>Market</a> page</li>
           <li>Click on an organization to view its details</li>
           <li>The organization ID is in the URL: <code style={{ backgroundColor: '#0a0a0a', padding: '2px 6px', borderRadius: '3px', color: '#2ecc71' }}>/organization/[ID]</code></li>
         </ol>
