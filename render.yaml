@@ -5,7 +5,7 @@ services:
     # A paid instance stays awake (no cold starts, so the daily import runs)
     # and can mount a persistent disk. Free instances lose the database every
     # time they sleep or redeploy.
-    plan: starter
+    plan: 0.5c-512mb  # $7/month, the smallest paid compute plan (free plans cannot have disks)
     rootDir: backend
     buildCommand: npm install
     startCommand: npm start
