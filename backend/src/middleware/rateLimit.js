@@ -39,12 +39,41 @@ function ipv6Prefix(ip) {
   return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':')}::/64`;
 }
 
-// The visitor's address as Express resolves it (see `trust proxy` in server.js).
-function clientKey(req) {
-  let ip = req.ip || (req.socket && req.socket.remoteAddress) || '';
+function normalizeIp(value) {
+  let ip = String(value || '').trim().slice(0, 64);
   if (ip.startsWith('::ffff:')) ip = ip.slice(7);
   if (!ip) return 'unknown';
-  return ip.includes(':') ? ipv6Prefix(ip) : ip;
+  return /^[0-9a-f:%.]+$/i.test(ip) && ip.includes(':') ? ipv6Prefix(ip) : ip;
+}
+
+function headerValue(req, name) {
+  const value = req.headers[name];
+  const first = Array.isArray(value) ? value[0] : value;
+  return typeof first === 'string' ? first.split(',')[0].trim() : '';
+}
+
+// Who is calling. On Render, Cloudflare puts the address that connected to
+// it in cf-connecting-ip and refuses requests that try to set that header
+// themselves. For requests the Vercel frontend proxies (its /api rewrite),
+// that address is one of Vercel's servers, and Vercel puts the visitor's
+// address in x-vercel-forwarded-for, overwriting any value the visitor sent.
+// (X-Forwarded-For can't be used: Vercel passes a visitor's own value on.)
+//
+// Someone calling the API directly, skipping Vercel, could fake
+// x-vercel-forwarded-for, so every limit keyed on the visitor is paired with
+// a looser one keyed on the connecting address, which can't be faked.
+// Locally there are no proxies and both fall back to the socket address.
+function connectionKey(req) {
+  return normalizeIp(headerValue(req, 'cf-connecting-ip') || req.ip || (req.socket && req.socket.remoteAddress));
+}
+
+function visitorKey(req) {
+  return normalizeIp(
+    headerValue(req, 'x-vercel-forwarded-for') ||
+      headerValue(req, 'cf-connecting-ip') ||
+      req.ip ||
+      (req.socket && req.socket.remoteAddress)
+  );
 }
 
 function minutesLeft(ms) {
@@ -105,10 +134,19 @@ function loginIdentifier(req) {
 const loginLimiters = [
   // Password guessing from one network, across any accounts.
   createLimiter({
-    name: 'login-ip',
+    name: 'login-visitor',
     windowMs: FIFTEEN_MINUTES,
     max: 20,
-    keyFor: clientKey,
+    keyFor: visitorKey,
+    counts: failedLogin,
+    message: (wait) => `Too many failed login attempts. Please wait ${wait} and try again.`,
+  }),
+  // Cap for direct callers faking the visitor header (see visitorKey).
+  createLimiter({
+    name: 'login-connection',
+    windowMs: FIFTEEN_MINUTES,
+    max: 100,
+    keyFor: connectionKey,
     counts: failedLogin,
     message: (wait) => `Too many failed login attempts. Please wait ${wait} and try again.`,
   }),
@@ -137,17 +175,26 @@ const registerLimiters = [
   }),
   // Signup attempts from one network.
   createLimiter({
-    name: 'register-ip',
+    name: 'register-visitor',
     windowMs: ONE_HOUR,
     max: 10,
-    keyFor: clientKey,
+    keyFor: visitorKey,
+    message: (wait) => `Too many signup attempts from your network. Please try again in ${wait}.`,
+  }),
+  // Cap for direct callers faking the visitor header (see visitorKey).
+  createLimiter({
+    name: 'register-connection',
+    windowMs: ONE_HOUR,
+    max: 50,
+    keyFor: connectionKey,
     message: (wait) => `Too many signup attempts from your network. Please try again in ${wait}.`,
   }),
 ];
 
 module.exports = {
   createLimiter,
-  clientKey,
+  visitorKey,
+  connectionKey,
   loginLimiters,
   registerLimiters,
   _reset: () => buckets.clear(),
