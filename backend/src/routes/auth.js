@@ -3,6 +3,7 @@ const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const db = require('../database');
 const { isAdminUsername } = require('../middleware/auth');
+const { loginLimiters, registerLimiters } = require('../middleware/rateLimit');
 
 const router = express.Router();
 
@@ -22,7 +23,7 @@ function publicUser(user) {
   };
 }
 
-router.post('/register', async (req, res) => {
+router.post('/register', registerLimiters, async (req, res) => {
   const username = typeof req.body.username === 'string' ? req.body.username.trim() : '';
   const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const password = typeof req.body.password === 'string' ? req.body.password : '';
@@ -78,7 +79,7 @@ router.post('/register', async (req, res) => {
 });
 
 // Log in with either username or email.
-router.post('/login', (req, res) => {
+router.post('/login', loginLimiters, (req, res) => {
   const login = typeof req.body.username === 'string' ? req.body.username.trim() : '';
   const password = typeof req.body.password === 'string' ? req.body.password : '';
 

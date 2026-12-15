@@ -19,6 +19,17 @@ if (!process.env.JWT_SECRET) {
 const app = express();
 const PORT = process.env.PORT || 3001;
 
+// How many proxies sit in front of the app, so req.ip is the visitor's
+// address (rate limits count by it). Override with TRUST_PROXY: a hop count,
+// true/false, or a list of trusted subnets.
+function trustProxySetting(value) {
+  if (value === undefined || value === '') return 1;
+  if (/^\d+$/.test(value)) return Number(value);
+  if (value === 'true' || value === 'false') return value === 'true';
+  return value;
+}
+app.set('trust proxy', trustProxySetting(process.env.TRUST_PROXY));
+
 app.use(cors());
 app.use(express.json({ limit: '100kb' }));
 
@@ -30,6 +41,27 @@ app.use('/api/admin', adminRoutes);
 
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok' });
+});
+
+// TEMPORARY: shows, masked, how the server sees the caller's address, to
+// check the trust proxy setting on Render. Remove once checked.
+app.get('/api/debug/client-ip', (req, res) => {
+  const crypto = require('crypto');
+  const PRIVATE = /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|::1$|f[cd]|fe80|::ffff:(10|127|192\.168)\.)/i;
+  const tag = (value) => {
+    const ip = String(value || '').trim();
+    const hash = crypto.createHmac('sha256', process.env.JWT_SECRET).update(ip).digest('hex').slice(0, 8);
+    return PRIVATE.test(ip) ? `${hash} (private)` : hash;
+  };
+  const headers = {};
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (!/forwarded|real-ip|client-ip|connecting-ip|^cf-|vercel|^via$/i.test(name)) continue;
+    if (name === 'x-forwarded-for') headers[name] = String(value).split(',').map(tag);
+    else if (name === 'x-forwarded-proto' || name === 'x-forwarded-host') headers[name] = value;
+    else if (/^[\d.:a-f]+$/i.test(String(value).trim())) headers[name] = tag(value);
+    else headers[name] = '(not an address)';
+  }
+  res.json({ trustProxy: app.get('trust proxy'), reqIp: tag(req.ip), socket: tag(req.socket.remoteAddress), headers });
 });
 
 // Public summary of the data and the last import, for monitoring.
